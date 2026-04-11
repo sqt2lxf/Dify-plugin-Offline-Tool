@@ -1,0 +1,6 @@
+[build]
+builder = pyinstaller
+packages = flask, requests, yaml
+
+[run]
+script = start.py

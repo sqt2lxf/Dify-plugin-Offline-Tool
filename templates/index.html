@@ -1,0 +1,466 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Dify Plugin Offline Tool</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Outfit:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body>
+    <div id="app">
+        <!-- 侧边栏 -->
+        <aside class="sidebar" id="sidebar">
+            <div class="sidebar-header">
+                <div class="logo">
+                    <div class="logo-icon">
+                        <svg width="28" height="28" viewBox="0 0 28 28" fill="none">
+                            <rect width="28" height="28" rx="8" fill="url(#logo-grad)"/>
+                            <path d="M8 14L12 10L16 14L12 18Z" fill="white" opacity="0.9"/>
+                            <path d="M14 8L18 12L14 16L10 12Z" fill="white" opacity="0.7"/>
+                            <path d="M14 14L18 18L14 22L10 18Z" fill="white" opacity="0.5"/>
+                            <defs><linearGradient id="logo-grad" x1="0" y1="0" x2="28" y2="28"><stop stop-color="#6366F1"/><stop offset="1" stop-color="#8B5CF6"/></linearGradient></defs>
+                        </svg>
+                    </div>
+                    <div class="logo-text">
+                        <span class="logo-title">Dify Plugin Tool</span>
+                        <span class="logo-version">v1.0.0</span>
+                    </div>
+                </div>
+            </div>
+
+            <nav class="sidebar-nav">
+                <button class="nav-item active" data-page="marketplace" onclick="switchPage('marketplace')">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
+                    <span>插件市场</span>
+                </button>
+                <button class="nav-item" data-page="export" onclick="switchPage('export')">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                    <span>离线打包</span>
+                </button>
+                <button class="nav-item" data-page="import" onclick="switchPage('import')">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                    <span>导入部署</span>
+                </button>
+                <button class="nav-item" data-page="manage" onclick="switchPage('manage')">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
+                    <span>本地管理</span>
+                </button>
+            </nav>
+
+            <div class="sidebar-footer">
+                <div class="sys-info">
+                    <div class="sys-info-item">
+                        <span class="sys-label">工作目录</span>
+                        <span class="sys-value" id="workDir">-</span>
+                    </div>
+                </div>
+            </div>
+        </aside>
+
+        <!-- 主内容区 -->
+        <main class="main-content">
+            <!-- 顶部栏 -->
+            <header class="topbar">
+                <button class="menu-toggle" onclick="toggleSidebar()">
+                    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+                </button>
+                <h1 class="page-title" id="pageTitle">插件市场</h1>
+                <div class="topbar-actions">
+                    <div class="connection-status" id="connStatus" title="未连接">
+                        <span class="status-dot offline"></span>
+                    </div>
+                </div>
+            </header>
+
+            <!-- 页面内容 -->
+            <div class="page-content">
+                <!-- ========== 插件市场页 ========== -->
+                <div class="page active" id="page-marketplace">
+                    <div class="marketplace-header">
+                        <div class="search-bar">
+                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
+                            <input type="text" id="searchKeyword" placeholder="搜索插件名称、作者..." onkeyup="debounceSearch()">
+                            <button class="search-btn" onclick="searchMarketplace()">搜索</button>
+                        </div>
+                        <div class="filter-bar">
+                            <select id="categoryFilter" onchange="searchMarketplace()">
+                                <option value="">全部分类</option>
+                                <option value="tool">工具 (Tool)</option>
+                                <option value="model">模型 (Model)</option>
+                                <option value="extension">扩展 (Extension)</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <div class="plugin-grid" id="marketplaceGrid">
+                        <div class="empty-state">
+                            <svg width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1" opacity="0.3"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
+                            <p>搜索并浏览 Dify 插件市场</p>
+                            <p class="sub">找到需要的插件后，可下载并打包为离线版本</p>
+                        </div>
+                    </div>
+
+                    <div class="pagination" id="marketPagination" style="display:none;">
+                        <button class="page-btn" onclick="prevPage()">上一页</button>
+                        <span class="page-info" id="pageInfo">第 1 页</span>
+                        <button class="page-btn" onclick="nextPage()">下一页</button>
+                    </div>
+                </div>
+
+                <!-- ========== 离线打包页 ========== -->
+                <div class="page" id="page-export">
+                    <div class="export-layout">
+                        <div class="export-source">
+                            <div class="card">
+                                <div class="card-header">
+                                    <h3>插件来源</h3>
+                                </div>
+                                <div class="card-body">
+                                    <div class="source-tabs">
+                                        <button class="tab-btn active" onclick="switchSourceTab('downloaded')">已下载插件</button>
+                                        <button class="tab-btn" onclick="switchSourceTab('local')">本地上传</button>
+                                    </div>
+
+                                    <div class="source-content" id="sourceDownloaded">
+                                        <div class="file-list" id="downloadedFiles">
+                                            <div class="empty-state small">
+                                                <p>暂无已下载的插件</p>
+                                                <p class="sub">请先从插件市场下载插件</p>
+                                            </div>
+                                        </div>
+                                    </div>
+
+                                    <div class="source-content hidden" id="sourceLocal">
+                                        <div class="upload-zone" id="uploadZone"
+                                             ondrop="handleDrop(event)" ondragover="handleDragOver(event)"
+                                             ondragleave="handleDragLeave(event)" onclick="document.getElementById('fileInput').click()">
+                                            <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" opacity="0.4"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                                            <p>拖拽 .difypkg 文件到此处</p>
+                                            <p class="sub">或点击选择文件</p>
+                                            <input type="file" id="fileInput" accept=".difypkg" multiple style="display:none" onchange="handleFileUpload(this.files)">
+                                        </div>
+                                        <div class="file-list" id="localFiles"></div>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="export-config">
+                            <div class="card">
+                                <div class="card-header">
+                                    <h3>打包配置</h3>
+                                </div>
+                                <div class="card-body">
+                                    <div class="form-group">
+                                        <label>目标平台</label>
+                                        <select id="targetPlatform">
+                                            <option value="">当前平台</option>
+                                            <option value="manylinux_2_17_x86_64">Linux x86_64</option>
+                                            <option value="manylinux2014_x86_64">Linux x86_64 (兼容)</option>
+                                            <option value="manylinux_2_17_aarch64">Linux ARM64</option>
+                                            <option value="manylinux2014_aarch64">Linux ARM64 (兼容)</option>
+                                            <option value="macosx_10_9_x86_64">macOS x86_64</option>
+                                            <option value="macosx_11_0_arm64">macOS ARM64</option>
+                                            <option value="win_amd64">Windows x86_64</option>
+                                        </select>
+                                    </div>
+                                    <div class="form-group">
+                                        <label>PyPI 镜像源</label>
+                                        <select id="pipMirror">
+                                            <option value="https://mirrors.aliyun.com/pypi/simple/" selected>阿里云镜像（推荐）</option>
+                                            <option value="https://pypi.tuna.tsinghua.edu.cn/simple">清华镜像</option>
+                                            <option value="https://mirrors.cloud.tencent.com/pypi/simple">腾讯云镜像</option>
+                                            <option value="https://mirrors.huaweicloud.com/repository/pypi/simple">华为云镜像</option>
+                                            <option value="https://pypi.org/simple">官方 PyPI（需外网）</option>
+                                        </select>
+                                    </div>
+                                    <div class="form-group">
+                                        <label>输出后缀</label>
+                                        <input type="text" id="outputSuffix" value="offline" placeholder="如: offline, linux-amd64">
+                                    </div>
+
+                                    <div class="selected-plugins" id="selectedPlugins">
+                                        <h4>已选择的插件</h4>
+                                        <div class="selected-list" id="selectedList">
+                                            <p class="empty-hint">请从左侧选择要打包的插件</p>
+                                        </div>
+                                    </div>
+
+                                    <button class="btn btn-primary btn-block" onclick="startRepackage()">
+                                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                                        开始离线打包
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- 打包进度 -->
+                    <div class="card progress-card hidden" id="repackageProgress">
+                        <div class="card-header">
+                            <h3>打包进度</h3>
+                        </div>
+                        <div class="card-body">
+                            <div class="progress-list" id="progressList"></div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- ========== 导入部署页 ========== -->
+                <div class="page" id="page-import">
+                    <div class="import-layout">
+                        <!-- 服务器配置 -->
+                        <div class="card server-config-card">
+                            <div class="card-header">
+                                <h3>
+                                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="2" width="20" height="8" rx="2" ry="2"/><rect x="2" y="14" width="20" height="8" rx="2" ry="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></svg>
+                                    目标服务器配置
+                                </h3>
+                            </div>
+                            <div class="card-body">
+                                <div class="form-row">
+                                    <div class="form-group flex-1">
+                                        <label>服务器地址</label>
+                                        <input type="text" id="difyBaseUrl" placeholder="http://192.168.1.100" value="">
+                                    </div>
+                                    <div class="form-group" style="width: 160px;">
+                                        <label>认证方式</label>
+                                        <select id="authType" onchange="updateAuthHint()">
+                                            <option value="console">Console API</option>
+                                            <option value="daemon">Plugin Daemon</option>
+                                        </select>
+                                    </div>
+                                </div>
+
+                                <!-- 登录获取 Token 区域 -->
+                                <div id="loginSection" class="login-section">
+                                    <div class="login-toggle" onclick="toggleLoginSection()">
+                                        <span>🔑 Console API 登录认证（推荐）</span>
+                                        <svg id="loginArrow" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
+                                    </div>
+                                    <div id="loginForm" class="login-form hidden">
+                                        <p class="form-hint" style="margin-bottom:10px;color:var(--accent-warning)">⚠️ 请先登录，工具将自动获取认证信息并连接 Plugin Daemon 上传插件</p>
+                                        <div class="form-row">
+                                            <div class="form-group flex-1">
+                                                <label>邮箱</label>
+                                                <input type="text" id="difyEmail" placeholder="admin@example.com">
+                                            </div>
+                                            <div class="form-group flex-1">
+                                                <label>密码</label>
+                                                <input type="password" id="difyPassword" placeholder="输入Dify登录密码">
+                                            </div>
+                                        </div>
+                                        <button class="btn btn-primary btn-sm" onclick="loginAndGetToken()" id="loginBtn">
+                                            登录
+                                        </button>
+                                        <p class="form-hint" id="loginHint"></p>
+                                    </div>
+                                </div>
+
+                                <!-- Daemon 配置（Console 模式也需要，用于上传插件） -->
+                                <div class="form-group" id="daemonKeyGroup">
+                                    <label>Plugin Daemon Server Key</label>
+                                    <input type="password" id="difyDaemonKey" placeholder="默认 plugin-api-key，如服务器修改过请填写实际值">
+                                    <p class="form-hint">对应服务器环境变量 PLUGIN_DAEMON_KEY 的值，默认为 plugin-api-key</p>
+                                </div>
+
+                                <div class="form-group" id="daemonPortGroup">
+                                    <label>Plugin Daemon 端口</label>
+                                    <input type="number" id="difyDaemonPort" value="5002" placeholder="默认 5002">
+                                    <p class="form-hint">Plugin Daemon HTTP API 端口，默认 5002。需要在 docker-compose.yaml 中添加 ports: - "5002:5002" 暴露</p>
+                                </div>
+
+                                <div class="form-group" id="apiKeyGroup">
+                                    <label id="authKeyLabel">Server Key (X-API-KEY)</label>
+                                    <div style="display:flex;gap:8px;">
+                                        <input type="password" id="difyApiKey" placeholder="填写 Plugin Daemon 的 Server Key" style="flex:1;">
+                                        <button class="btn btn-sm btn-outline" onclick="toggleTokenVisibility()" title="显示/隐藏">
+                                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+                                        </button>
+                                    </div>
+                                </div>
+                                <div class="form-actions">
+                                    <button class="btn btn-outline" onclick="testDifyConnection()">
+                                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+                                        测试连接
+                                    </button>
+                                    <button class="btn btn-primary" onclick="loadDifyPlugins()">
+                                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>
+                                        加载插件列表
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- 已导出的离线插件 -->
+                        <div class="card">
+                            <div class="card-header">
+                                <h3>离线插件包</h3>
+                                <button class="btn btn-sm btn-outline" onclick="refreshExports()">刷新</button>
+                            </div>
+                            <div class="card-body">
+                                <div class="plugin-table-wrapper">
+                                    <table class="plugin-table" id="exportTable">
+                                        <thead>
+                                            <tr>
+                                                <th><input type="checkbox" id="selectAllExports" onchange="toggleSelectAll(this)"></th>
+                                                <th>文件名</th>
+                                                <th>大小</th>
+                                                <th>操作</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody id="exportTableBody">
+                                            <tr><td colspan="4" class="empty-row">暂无离线插件包</td></tr>
+                                        </tbody>
+                                    </table>
+                                </div>
+                                <div class="form-actions" style="margin-top: 16px;">
+                                    <button class="btn btn-primary" onclick="batchImportToDify()">
+                                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                                        批量导入到目标服务器
+                                    </button>
+                                    <button class="btn btn-outline" onclick="document.getElementById('directUpload').click()">
+                                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                                        直接上传.difypkg文件
+                                    </button>
+                                    <input type="file" id="directUpload" accept=".difypkg" multiple style="display:none" onchange="directUploadToDify(this.files)">
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- 目标服务器已安装插件 -->
+                        <div class="card">
+                            <div class="card-header">
+                                <h3>目标服务器已安装插件</h3>
+                            </div>
+                            <div class="card-body">
+                                <div class="plugin-table-wrapper">
+                                    <table class="plugin-table" id="installedTable">
+                                        <thead>
+                                            <tr>
+                                                <th>插件名称</th>
+                                                <th>版本</th>
+                                                <th>状态</th>
+                                                <th>操作</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody id="installedTableBody">
+                                            <tr><td colspan="4" class="empty-row">请先连接目标服务器</td></tr>
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- ========== 本地管理页 ========== -->
+                <div class="page" id="page-manage">
+                    <div class="manage-layout">
+                        <div class="card">
+                            <div class="card-header">
+                                <h3>系统信息</h3>
+                            </div>
+                            <div class="card-body">
+                                <div class="info-grid" id="sysInfoGrid">
+                                    <div class="info-item">
+                                        <span class="info-label">操作系统</span>
+                                        <span class="info-value" id="infoOS">-</span>
+                                    </div>
+                                    <div class="info-item">
+                                        <span class="info-label">Python 版本</span>
+                                        <span class="info-value" id="infoPython">-</span>
+                                    </div>
+                                    <div class="info-item">
+                                        <span class="info-label">系统架构</span>
+                                        <span class="info-value" id="infoArch">-</span>
+                                    </div>
+                                    <div class="info-item">
+                                        <span class="info-label">工作目录</span>
+                                        <span class="info-value" id="infoWorkDir">-</span>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="card">
+                            <div class="card-header">
+                                <h3>网络代理设置</h3>
+                            </div>
+                            <div class="card-body">
+                                <div class="form-group">
+                                    <label>代理地址（留空则自动检测系统代理）</label>
+                                    <div style="display:flex;gap:8px;">
+                                        <input type="text" id="proxyInput" placeholder="如: http://127.0.0.1:7890" style="flex:1;">
+                                        <button class="btn btn-primary" onclick="saveProxy()">保存</button>
+                                    </div>
+                                    <p class="form-hint" id="proxyHint">用于访问 Marketplace 和下载 Python 依赖。如果你的网络需要代理才能访问外网，请在此配置。</p>
+                                    <p class="form-hint" id="proxyStatus" style="margin-top:4px;"></p>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="card">
+                            <div class="card-header">
+                                <h3>依赖检查</h3>
+                            </div>
+                            <div class="card-body">
+                                <div class="dep-list" id="depList"></div>
+                                <button class="btn btn-outline" onclick="checkDeps()" style="margin-top: 12px;">重新检查</button>
+                            </div>
+                        </div>
+
+                        <div class="card">
+                            <div class="card-header">
+                                <h3>导出目录管理</h3>
+                                <div class="card-actions">
+                                    <button class="btn btn-sm btn-outline" onclick="openExportDir()">
+                                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+                                        打开目录
+                                    </button>
+                                    <button class="btn btn-sm btn-outline" onclick="refreshExports()">刷新</button>
+                                </div>
+                            </div>
+                            <div class="card-body">
+                                <div class="plugin-table-wrapper">
+                                    <table class="plugin-table" id="manageTable">
+                                        <thead>
+                                            <tr>
+                                                <th>文件名</th>
+                                                <th>大小</th>
+                                                <th>修改时间</th>
+                                                <th>操作</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody id="manageTableBody">
+                                            <tr><td colspan="4" class="empty-row">暂无文件</td></tr>
+                                        </tbody>
+                                    </table>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </main>
+    </div>
+
+    <!-- Toast 通知 -->
+    <div class="toast-container" id="toastContainer"></div>
+
+    <!-- 插件详情弹窗 -->
+    <div class="modal-overlay hidden" id="pluginModal" onclick="closeModal(event)">
+        <div class="modal" onclick="event.stopPropagation()">
+            <div class="modal-header">
+                <h3 id="modalTitle">插件详情</h3>
+                <button class="modal-close" onclick="closeModal()">&times;</button>
+            </div>
+            <div class="modal-body" id="modalBody"></div>
+        </div>
+    </div>
+
+    <script src="/static/js/app.js"></script>
+</body>
+</html>
