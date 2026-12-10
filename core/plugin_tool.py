@@ -12,6 +12,7 @@ import subprocess
 import tempfile
 import re
 import platform
+import time
 import hashlib
 import logging
 from pathlib import Path
@@ -167,7 +168,9 @@ class DifyPluginTool:
         """
         从 Marketplace 获取全部插件 manifest 数据并缓存
         """
-        if self._manifest_cache is not None:
+        # 原来的缓存永不过期：工具昨天启动，今天还在用昨天签的下载地址。
+        # 加 10 分钟 TTL，签名 URL 永远是新的。
+        if self._manifest_cache is not None and (time.time() - getattr(self, "_manifest_fetched_at", 0)) < 600:
             return self._manifest_cache
 
         last_error = ""
@@ -187,6 +190,7 @@ class DifyPluginTool:
                 plugins = data.get("plugins", [])
                 if len(plugins) > 0:
                     self._manifest_cache = data
+                    self._manifest_fetched_at = time.time()
                     plugin_count = data.get("metadata", {}).get("plugin_count", len(plugins))
                     logger.info(f"已获取 {plugin_count} 个插件的信息")
                     return data
@@ -311,55 +315,84 @@ class DifyPluginTool:
 
         return {"success": False, "message": "未找到该插件"}
 
+    def _marketplace_pkg_url_candidates(self, author: str, name: str, version: str,
+                                        identifier: str = ""):
+        # 这些是「入口」，市场服务端每次现场签发新的 R2 预签名链接，
+        # 所以不会出现「链接是昨天签的、今天 403 expired」。
+        # manifest / 搜索响应里的 latest_package_url 是一次性签名（5 小时），
+        # 一旦被缓存就必然过期，禁止再使用。
+        from urllib.parse import quote
+        candidates = []
+        if identifier and "@" in identifier:
+            candidates.append(
+                f"{MARKETPLACE_BASE_URL}/api/v1/plugins/download-url"
+                f"?unique_identifier={quote(identifier, safe='')}"
+            )
+        candidates.append(
+            f"{MARKETPLACE_BASE_URL}/api/v1/plugins/{quote(author, safe='')}/"
+            f"{quote(name, safe='')}/{quote(version, safe='')}/download"
+        )
+        return candidates
+
     def download_plugin_from_marketplace(self, author: str, name: str, version: str,
-                                          package_url: str = "", target_platform: str = ""):
-        """
-        从 Marketplace 下载插件包
-        优先使用 manifest 中的 latest_package_url（带签名的预签名 URL）
-        """
+                                          package_url: str = "", target_platform: str = "",
+                                          identifier: str = ""):
+        # 注意：package_url 参数保留只为兼容旧调用，实际不再使用（它是会过期的签名地址）。
         try:
-            # 优先使用直接下载链接
-            if package_url:
-                download_url = package_url
-                logger.info(f"使用直接下载链接: {author}/{name}@{version}")
-            else:
-                # 尝试通过 manifest 获取
-                manifest = self._fetch_manifest()
-                download_url = None
-                if manifest:
-                    for p in manifest.get("plugins", []):
-                        if p.get("org") == author and p.get("name") == name:
-                            download_url = p.get("latest_package_url", "")
-                            break
-
-                if not download_url:
-                    # 回退到标准 API
-                    identifier = f"{author}/{name}:{version}"
-                    download_url = f"{MARKETPLACE_PLUGIN_DOWNLOAD_URL}?unique_identifier={identifier}"
-                    logger.info(f"使用标准API下载: {author}/{name}@{version}")
-                else:
-                    logger.info(f"使用manifest链接下载: {author}/{name}@{version}")
-
-            logger.info(f"正在下载插件: {author}/{name}@{version}")
-
-            resp = requests.get(download_url, stream=True, timeout=300,
-                              proxies=self._get_requests_proxies(), verify=False)
-            resp.raise_for_status()
-
+            urls = self._marketplace_pkg_url_candidates(author, name, version, identifier)
             filename = f"{author}-{name}-{version}.difypkg"
             save_path = os.path.join(self.temp_dir, filename)
+            errors = []
 
-            downloaded = 0
-            with open(save_path, "wb") as f:
-                for chunk in resp.iter_content(chunk_size=8192):
-                    if chunk:
-                        f.write(chunk)
-                        downloaded += len(chunk)
+            for url in urls:
+                logger.info(f"下载入口: {url.split('?')[0]}")
+                for attempt in range(1, 4):
+                    try:
+                        resp = requests.get(url, stream=True, timeout=300,
+                                            proxies=self._get_requests_proxies(),
+                                            verify=False, allow_redirects=True)
+                        if resp.status_code != 200:
+                            body = ""
+                            try:
+                                body = resp.text[:300]
+                            except Exception:
+                                pass
+                            logger.error(f"HTTP {resp.status_code}: {body}")
+                            errors.append(f"HTTP {resp.status_code} {body}")
+                            if resp.status_code in (400, 404):
+                                break
+                            time.sleep(1.5 * attempt)
+                            continue
 
-            logger.info(f"插件下载完成: {save_path} ({downloaded} bytes)")
-            return {"success": True, "data": {"file_path": save_path, "filename": filename, "size": downloaded}}
+                        downloaded = 0
+                        with open(save_path, "wb") as f:
+                            for chunk in resp.iter_content(chunk_size=65536):
+                                if chunk:
+                                    f.write(chunk)
+                                    downloaded += len(chunk)
 
-        except requests.exceptions.RequestException as e:
+                        with open(save_path, "rb") as f:
+                            magic = f.read(2)
+                        if magic != b"PK" or downloaded < 1024:
+                            with open(save_path, "rb") as f:
+                                head = f.read(200).decode("utf-8", "replace")
+                            logger.error(f"返回的不是插件包: {head[:200]}")
+                            errors.append(f"非 difypkg: {head[:120]}")
+                            break
+
+                        logger.info(f"插件下载完成: {save_path} ({downloaded} bytes)")
+                        return {"success": True,
+                                "data": {"file_path": save_path,
+                                         "filename": filename,
+                                         "size": downloaded}}
+                    except requests.exceptions.RequestException as e:
+                        logger.error(f"下载异常: {e}")
+                        errors.append(str(e))
+                        time.sleep(1.5 * attempt)
+
+            return {"success": False, "message": "下载插件失败: " + " | ".join(errors[-3:])}
+
+        except Exception as e:
             logger.error(f"下载插件失败: {e}")
             return {"success": False, "message": f"下载插件失败: {str(e)}"}
 
@@ -665,46 +698,240 @@ prerelease = "allow"
 
     def _download_wheels(self, requirements_path: str, wheels_dir: str,
                           target_platform: str, pip_mirror: str):
-        """下载所有Python依赖为wheel文件"""
+        # 交叉下载要点（已核对 pip 源码）：
+        #   --only-binary=:all:  带 --platform 时 pip 强制要求
+        #   --platform 是精确字符串匹配，不会自动把 manylinux_2_17/2_28_aarch64
+        #             算作 manylinux2014_aarch64 的兼容，所以要么多传几个，要么用逗号列多个
+        #   --python-version 3.12 与 "312" 等价，这里写成带点的更直观
+        #   --abi/--implementation 显式固定 cp312，避免在 PyPy/debug 解释器上取错 tag
         try:
-            # 构建命令
+            py_version = os.environ.get("DIFY_TARGET_PYTHON", "3.12")
+            abi = "cp" + py_version.replace(".", "")
+            mapping = {
+                "arm64": "manylinux2014_aarch64",
+                "aarch64": "manylinux2014_aarch64",
+                "amd64": "manylinux2014_x86_64",
+                "x86_64": "manylinux2014_x86_64",
+            }
+            raw = str(target_platform or "").strip()
+            platforms = []
+            if raw:
+                for part in raw.split(","):
+                    part = part.strip()
+                    if part:
+                        platforms.append(mapping.get(part.lower(), part))
+            # pip 的 --platform 是精确字符串匹配：manylinux2014_aarch64 不会
+            # 覆盖 manylinux_2_28_aarch64 的 wheel。2026 年起 gevent/pandas 这类
+            # 新版本只发布 manylinux_2_28_aarch64，因此必须把 2_17 也映射到 2_28，
+            # 否则 pip 会报 "no matching distributions available for your environment"。
+            for p in list(platforms):
+                extra = {"manylinux2014_aarch64": "manylinux_2_28_aarch64",
+                         "manylinux_2_17_aarch64": "manylinux_2_28_aarch64",
+                         "manylinux2014_x86_64": "manylinux_2_28_x86_64",
+                         "manylinux_2_17_x86_64": "manylinux_2_28_x86_64"}.get(p)
+                if extra and extra not in platforms:
+                    platforms.append(extra)
+
+            index_url = pip_mirror or "https://pypi.org/simple"
+            extra_indexes = []
+            # 默认不给主命令加外部索引：pypi.org 在国内机器上往往极慢，
+            # 一旦写进主命令，pip 解析每个包都要去 pypi.org 拉索引页，
+            # 40 个依赖就会安静地卡上十几分钟（输出是 capture 的，看不到进度）。
+            # 需要时用环境变量显式打开：DIFY_EXTRA_INDEX_URL=https://pypi.org/simple
+            env_extra = os.environ.get("DIFY_EXTRA_INDEX_URL", "")
+            if env_extra and "pypi.org" not in index_url:
+                extra_indexes = [u.strip() for u in env_extra.split(",") if u.strip()]
+                logger.info("主索引非 PyPI，追加兜底索引: " + ", ".join(extra_indexes))
+
             cmd = [
                 sys.executable, "-m", "pip", "download",
                 "-r", requirements_path,
                 "-d", wheels_dir,
-                "--index-url", pip_mirror,
+                "--index-url", index_url,
                 "--prefer-binary",
-                "--trusted-host", self._get_mirror_host(pip_mirror),
                 "--timeout", "120",
+                "--retries", "2",
             ]
+            for extra in extra_indexes:
+                cmd.extend(["--extra-index-url", extra])
+            mirror_host = self._get_mirror_host(index_url)
+            if mirror_host:
+                cmd.extend(["--trusted-host", mirror_host])
 
-            if target_platform:
-                cmd.extend([
-                    "--platform", target_platform,
-                    "--only-binary=:all:",
-                    "--python-version", "312",
-                ])
+            if platforms:
+                cmd.extend(["--only-binary=:all:",
+                            "--python-version", py_version,
+                            "--implementation", "cp",
+                            "--abi", abi])
+                for p in platforms:
+                    cmd.extend(["--platform", p])
 
-            # 合并代理环境变量
             env = self._get_pip_env()
+            logger.info("下载依赖命令: " + " ".join(cmd))
+            result = subprocess.run(cmd, capture_output=True, text=True,
+                                    timeout=1800, env=env)
+            if result.returncode == 0:
+                wheel_files = [f for f in os.listdir(wheels_dir) if f.endswith(".whl")]
+                logger.info(f"依赖下载完成，共 {len(wheel_files)} 个 wheel")
+                return {"success": True,
+                        "data": {"wheel_count": len(wheel_files), "wheels": wheel_files}}
 
-            logger.info(f"正在下载依赖，镜像源: {pip_mirror}")
-            result = subprocess.run(cmd, capture_output=True, text=True, timeout=600, env=env)
+            logger.error("下载依赖失败(stderr):\n" + (result.stderr or ""))
+            logger.error("下载依赖失败(stdout):\n" + (result.stdout or ""))
 
-            if result.returncode != 0:
-                logger.error(f"下载依赖失败: {result.stderr}")
-                return {"success": False, "message": f"下载依赖失败: {result.stderr}"}
+            # 兜底：pip 在本机平台上解不出目标平台的依赖图时，
+            # 让 uv 按目标平台重新解析出确定性清单，再按清单逐个取 wheel。
+            locked = self._uv_lock_for_platform(requirements_path, py_version)
+            if locked:
+                cmd2 = [sys.executable, "-m", "pip", "download", "-r", locked,
+                        "-d", wheels_dir, "--index-url", index_url,
+                        "--prefer-binary", "--no-deps", "--timeout", "120",
+                        "--retries", "2"]
+                for extra in extra_indexes:
+                    cmd2.extend(["--extra-index-url", extra])
+                if mirror_host:
+                    cmd2.extend(["--trusted-host", mirror_host])
+                if platforms:
+                    cmd2.extend(["--only-binary=:all:",
+                                 "--python-version", py_version,
+                                 "--implementation", "cp",
+                                 "--abi", abi])
+                    for p in platforms:
+                        cmd2.extend(["--platform", p])
+                logger.info("兜底命令: " + " ".join(cmd2))
+                r2 = subprocess.run(cmd2, capture_output=True, text=True,
+                                    timeout=1800, env=env)
+                if r2.returncode == 0:
+                    wheel_files = [f for f in os.listdir(wheels_dir) if f.endswith(".whl")]
+                    logger.info(f"兜底成功，共 {len(wheel_files)} 个 wheel")
+                    return {"success": True,
+                            "data": {"wheel_count": len(wheel_files), "wheels": wheel_files}}
+                logger.error("兜底失败(stderr):\n" + (r2.stderr or ""))
+                err = r2.stderr
 
-            wheel_files = [f for f in os.listdir(wheels_dir) if f.endswith(".whl")]
-            return {
-                "success": True,
-                "data": {"wheel_count": len(wheel_files), "wheels": wheel_files}
-            }
+                # 兜底 1.5：有些依赖只发源码包、从不发 wheel（odfpy 就是典型，
+                # 报 "from versions: none"）。纯 Python 的源码包在本机构建成
+                # py3-none-any 轮子与架构无关，可以直接放进 arm64 离线包。
+                missing = self._parse_missing_pkgs(err)
+                if missing:
+                    built = self._build_pure_python_wheels(missing, wheels_dir,
+                                                           index_url, extra_indexes)
+                    if built:
+                        cmd_local = list(cmd2) + ["--find-links", wheels_dir]
+                        logger.info("用本地构建的轮子重试: " + " ".join(cmd_local))
+                        r4 = subprocess.run(cmd_local, capture_output=True, text=True,
+                                            timeout=1800, env=env)
+                        if r4.returncode == 0:
+                            wheel_files = [f for f in os.listdir(wheels_dir) if f.endswith(".whl")]
+                            logger.info(f"本地轮子补齐后成功，共 {len(wheel_files)} 个 wheel")
+                            return {"success": True,
+                                    "data": {"wheel_count": len(wheel_files), "wheels": wheel_files}}
+                        logger.error("本地补轮子后仍失败(stderr):\n" + (r4.stderr or ""))
+                        err = r4.stderr
+
+                # 兜底 2：只从官方 PyPI 取。镜像同步滞后时用这条
+                # （镜像里没有 gevent 26.x / pandas 3.0.x 就是这种）。
+                if "pypi.org" not in index_url:
+                    cmd3 = list(cmd2)
+                    pos = cmd3.index("--index-url")
+                    cmd3[pos + 1] = "https://pypi.org/simple"
+                    logger.info("兜底命令(PyPI): " + " ".join(cmd3))
+                    r3 = subprocess.run(cmd3, capture_output=True, text=True,
+                                        timeout=1800, env=env)
+                    if r3.returncode == 0:
+                        wheel_files = [f for f in os.listdir(wheels_dir) if f.endswith(".whl")]
+                        logger.info(f"兜底(PyPI)成功，共 {len(wheel_files)} 个 wheel")
+                        return {"success": True,
+                                "data": {"wheel_count": len(wheel_files), "wheels": wheel_files}}
+                    logger.error("兜底(PyPI)失败(stderr):\n" + (r3.stderr or ""))
+                    err = r3.stderr
+            else:
+                err = result.stderr
+
+            return {"success": False, "message": "下载依赖失败: " + (err or "").strip()}
 
         except subprocess.TimeoutExpired:
-            return {"success": False, "message": "下载依赖超时（10分钟）"}
+            return {"success": False, "message": "下载依赖超时（30分钟）"}
         except Exception as e:
             return {"success": False, "message": f"下载依赖失败: {str(e)}"}
+
+    def _uv_lock_for_platform(self, requirements_path: str, py_version: str):
+        # 用 uv 在目标平台上解析依赖，避免 pip 用本机平台解出互斥版本
+        try:
+            if not shutil.which("uv"):
+                logger.warning("未安装 uv，跳过兜底解析（pip install uv 可启用）")
+                return ""
+            triple = os.environ.get("DIFY_TARGET_TRIPLE", "aarch64-unknown-linux-gnu")
+            out = os.path.join(os.path.dirname(requirements_path), "requirements.locked.txt")
+            cmd = ["uv", "pip", "compile", requirements_path,
+                   "--python-platform", triple,
+                   "--python-version", py_version,
+                   "--no-header", "--quiet", "-o", out]
+            logger.info("兜底解析命令: " + " ".join(cmd))
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=600,
+                               env=self._get_pip_env())
+            if r.returncode == 0 and os.path.exists(out):
+                logger.info(f"uv 解析成功: {out}")
+                return out
+            logger.warning("uv 解析失败: " + (r.stderr or "")[:500])
+            return ""
+        except Exception as e:
+            logger.warning(f"uv 解析异常: {e}")
+            return ""
+
+    def _parse_missing_pkgs(self, text: str):
+        """从 pip 报错里抠出「没有可用发行版」的包名（如 odfpy==1.4.1）"""
+        names = []
+        pattern = (r"(?:No matching distribution found for|"
+                   r"Could not find a version that satisfies the requirement)\s+"
+                   r"([A-Za-z0-9][A-Za-z0-9_.\-]*"
+                   r"(?:\[[A-Za-z0-9_,.\-]+\])?"
+                   r"(?:==[A-Za-z0-9_.\-+]+)?)")
+        for m in re.finditer(pattern, text or ""):
+            spec = m.group(1)
+            if spec not in names:
+                names.append(spec)
+        return names
+
+    def _build_pure_python_wheels(self, specs, wheels_dir: str,
+                                   index_url: str, extra_indexes) -> list:
+        # 有些依赖（典型：odfpy）只发布源码包、从不发 wheel。
+        # --only-binary=:all: 会直接判它「没有可用发行版」（from versions: none），
+        # 但其实它是纯 Python：在 x86 上构建出来的 wheel 是 py3-none-any，
+        # 与 CPU 架构无关，放进 arm64 离线包完全安全。
+        # 这里只接受 none-any 的产物；凡是带平台标签的一律拒绝，避免把 x86 的
+        # 二进制轮子塞进 arm64 包。
+        built = []
+        for spec in specs:
+            tmp_dir = tempfile.mkdtemp(prefix="wheelbuild-")
+            cmd = [sys.executable, "-m", "pip", "wheel", "--no-deps",
+                   "-w", tmp_dir, spec,
+                   "--index-url", index_url, "--timeout", "120", "--retries", "2"]
+            for extra in extra_indexes:
+                cmd.extend(["--extra-index-url", extra])
+            logger.info("尝试本地构建纯 Python wheel: " + spec)
+            try:
+                r = subprocess.run(cmd, capture_output=True, text=True,
+                                   timeout=900, env=self._get_pip_env())
+            except subprocess.TimeoutExpired:
+                logger.error(f"构建 {spec} 超时，跳过")
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+                continue
+            if r.returncode != 0:
+                logger.error(f"构建 {spec} 失败: " + (r.stderr or "")[-800:])
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+                continue
+            for fn in os.listdir(tmp_dir):
+                if not fn.endswith(".whl"):
+                    continue
+                if "-none-any.whl" not in fn:
+                    logger.error(f"拒绝 {fn}：不是纯 Python 轮子，必须在 arm64 上编译")
+                    continue
+                shutil.copy2(os.path.join(tmp_dir, fn), os.path.join(wheels_dir, fn))
+                built.append(fn)
+                logger.info(f"已加入本地构建的轮子: {fn}")
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+        return built
 
     def _modify_requirements_for_offline(self, requirements_path: str):
         """修改 requirements.txt 为离线模式"""
